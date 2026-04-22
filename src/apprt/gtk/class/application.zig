@@ -178,6 +178,17 @@ pub const Application = extern struct {
         /// The global shortcut logic.
         global_shortcuts: *GlobalShortcuts,
 
+        /// Whether this GApplication runs in single-instance (unique) mode.
+        /// We use this to gate behavior that should only happen for the
+        /// primary instance — most importantly, registering global
+        /// shortcuts with the XDG portal. Non-unique secondary instances
+        /// (e.g. a `ghostty -e foo` spawned by a `Terminal=true` desktop
+        /// entry while a primary instance is already running) must not
+        /// re-register global shortcuts, otherwise the compositor will
+        /// show duplicate-binding prompts (e.g. KDE's "shortcut conflict"
+        /// popup).
+        single_instance: bool = true,
+
         /// This is set to true so long as we request a window exactly
         /// once. This prevents quitting the app before we've shown one
         /// window.
@@ -402,6 +413,7 @@ pub const Application = extern struct {
             .global_shortcuts = gobject.ext.newInstance(GlobalShortcuts, .{}),
             .saved_language = saved_language,
             .open_uri = .init(rt_app),
+            .single_instance = single_instance,
         };
 
         // Signals
@@ -1427,6 +1439,22 @@ pub const Application = extern struct {
     /// Setup our global shortcuts.
     fn startupGlobalShortcuts(self: *Self) void {
         const priv = self.private();
+
+        // Only the primary single-instance application registers global
+        // shortcuts. Non-unique secondary instances (e.g. `ghostty -e foo`
+        // spawned by a `Terminal=true` desktop entry while a primary
+        // instance is already running) would otherwise register the same
+        // shortcuts on the XDG GlobalShortcuts portal, which causes the
+        // compositor (e.g. KDE Plasma) to show a duplicate-binding prompt
+        // each time. The primary instance owns the shortcuts and is the
+        // one that should receive activation events.
+        if (!priv.single_instance) {
+            log.debug(
+                "skipping global shortcuts setup for non-unique instance",
+                .{},
+            );
+            return;
+        }
 
         // On startup, our dbus connection should be available.
         priv.global_shortcuts.setDbusConnection(
